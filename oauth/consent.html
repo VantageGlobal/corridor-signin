@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Corridor database: approve an AI tool</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --muted:#6e6e73; --bg:#fff; --card:#f5f5f7; --line:#d2d2d7; --accent:#0a5cad; --warn:#9a3d00; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#f5f5f7; --muted:#a1a1a6; --bg:#111; --card:#1c1c1e; --line:#38383a; --accent:#64a8ff; --warn:#ffb067; } }
+  body { margin:0; font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:440px; margin:8vh auto; padding:0 20px; }
+  h1 { font-size:22px; margin:0 0 8px; }
+  p { margin:8px 0; }
+  .muted { color:var(--muted); font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin:16px 0; }
+  label { display:block; font-size:14px; margin:12px 0 4px; }
+  input { width:100%; box-sizing:border-box; padding:10px 12px; font:inherit; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); }
+  button { font:inherit; padding:10px 16px; border-radius:8px; border:1px solid var(--line); background:var(--bg); color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .row { display:flex; gap:10px; margin-top:16px; }
+  .warn { color:var(--warn); }
+  code { font-size:13px; word-break:break-all; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Corridor database</h1>
+  <p class="muted">Sign-in page for AI tools that connect to the database.</p>
+
+  <section id="loading" class="card">Loading…</section>
+  <section id="error" class="card warn" hidden></section>
+
+  <section id="signin" class="card" hidden>
+    <p>Sign in to decide whether this AI tool may connect.</p>
+    <form id="signin-form">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <div class="row"><button class="primary" type="submit">Sign in</button></div>
+    </form>
+  </section>
+
+  <section id="consent" class="card" hidden>
+    <p><strong id="client-name"></strong> wants to connect to the corridor database as you.</p>
+    <p class="muted">It will be able to search and read records, and to propose changes. Every proposed change waits in the review screen for your approval.</p>
+    <p class="muted">It will send you back to:<br><code id="redirect-uri"></code></p>
+    <p class="muted" id="scope-line" hidden>Requested permissions: <span id="scopes"></span></p>
+    <p class="warn" id="unexpected">Only approve if you just asked this tool to connect.</p>
+    <div class="row">
+      <button class="primary" id="approve">Approve</button>
+      <button id="deny">Deny</button>
+    </div>
+    <p class="muted" id="who"></p>
+  </section>
+</main>
+<script type="module">
+  import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+  const SUPABASE_URL = 'https://mdfilzudhmlmlivnquiw.supabase.co';
+  const PUBLISHABLE_KEY = 'sb_publishable_uUjp1hiXR5FgzlV3M8QaZw_2GqrFSb-';
+  const supabase = createClient(SUPABASE_URL, PUBLISHABLE_KEY);
+
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => { for (const s of ['loading','error','signin','consent']) $(s).hidden = (s !== id); };
+  const fail = (msg) => { $('error').textContent = msg; show('error'); };
+
+  // Only ever send the browser to an https address (or a localhost callback) that Supabase returned.
+  function go(url) {
+    try {
+      const u = new URL(url);
+      const local = u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+      if (u.protocol !== 'https:' && !local) throw new Error('unsafe');
+      window.location.assign(u.toString());
+    } catch { fail('The address to return to looks wrong, so I stopped here.'); }
+  }
+
+  const authorizationId = new URLSearchParams(window.location.search).get('authorization_id');
+
+  async function load() {
+    if (!authorizationId) { fail('This page opens only when an AI tool asks to connect. Nothing to do here.'); return; }
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { show('signin'); return; }
+
+    const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
+    if (error || !data) { fail('Could not read this request: ' + (error?.message || 'no details returned') + '. Start the connection again from the AI tool.'); return; }
+    if (!('authorization_id' in data)) { go(data.redirect_url); return; }  // already approved before
+
+    $('client-name').textContent = data.client?.name || 'An unnamed app';
+    $('redirect-uri').textContent = data.redirect_uri || '(not given)';
+    if (data.scope && data.scope.trim()) { $('scopes').textContent = data.scope.split(' ').join(', '); $('scope-line').hidden = false; }
+    $('who').textContent = 'Signed in as ' + (user.email || 'you') + '.';
+    show('consent');
+  }
+
+  $('signin-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { error } = await supabase.auth.signInWithPassword({ email: $('email').value.trim(), password: $('password').value });
+    $('password').value = '';
+    if (error) { fail('Sign-in failed: ' + error.message + '. Reload the page to try again.'); return; }
+    show('loading'); load();
+  });
+
+  async function decide(approve) {
+    $('approve').disabled = $('deny').disabled = true;
+    const fn = approve ? supabase.auth.oauth.approveAuthorization : supabase.auth.oauth.denyAuthorization;
+    const { data, error } = await fn.call(supabase.auth.oauth, authorizationId);
+    if (error || !data?.redirect_url) { fail('That did not go through: ' + (error?.message || 'no address to return to') + '.'); return; }
+    go(data.redirect_url);
+  }
+  $('approve').addEventListener('click', () => decide(true));
+  $('deny').addEventListener('click', () => decide(false));
+
+  load().catch((e) => fail('Something went wrong: ' + e.message));
+</script>
+</body>
+</html>
